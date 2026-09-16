@@ -1,3 +1,9 @@
+# gamma-seed
+
+**English summary.** Daily dealer-gamma levels for TradingView: gamma flip, call and put walls, strike shelf, max pain and expected move for DAX, Nasdaq 100, Dow and gold, computed from options open interest and written into a Pine v6 indicator with the day's levels baked in. For the DAX the input is real ODAX index options from the public Eurex statistics API (settlement and open interest per strike, no account needed); for the US markets ETF proxies are used (QQQ, DIA, GLD). Three layers are kept apart so that same-day 0DTE gamma does not swamp the structural map: structure (7 to 45 DTE), near (0 to 5 DTE) and intraday 0DTE volume. Everything else in this README is in German; the method and its limits are documented in English in the open research studies at https://kruegeralgorithms.com/en/research (see the dealer-gamma study). Not a trade signal, a context layer.
+
+---
+
 # Gamma-Seed v3 — Tägliche Gamma-Level für TradingView (DAX / NQ / DOW / GOLD)
 
 Berechnet täglich **Gamma-Flip, Call/Put-Walls, Strike-Regal, Max Pain, Expected
