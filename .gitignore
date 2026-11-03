@@ -7,3 +7,6 @@ today_levels.txt
 # -> nicht versionieren, haelt die History auf Code beschraenkt
 data/
 tv_seed/
+
+# Generated Pine with live levels (FTSE from ICE: redistribution forbidden) -> local only
+GammaLevels_auto.pine
