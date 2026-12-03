@@ -10,3 +10,6 @@ tv_seed/
 
 # Generated Pine with live levels (FTSE from ICE: redistribution forbidden) -> local only
 GammaLevels_auto.pine
+
+# local backups
+*.bak_*

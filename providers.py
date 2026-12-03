@@ -2,8 +2,8 @@
 Provider-Schicht: jede Quelle liefert eine STANDARDISIERTE Optionskette + Spot.
 So bleibt der Rest (GEX, Seed-Writer, Pine) gleich — eine neue Quelle = ein neues Modul.
 
-Jetzt aktiv:  synthetic (zum Testen der ganzen Pipeline ohne Datenkauf)
-Zu bauen:     eurex_dax, ice_ftse   (GRATIS, eigene Berechnung)
+Jetzt aktiv:  yf_us (US-ETFs), eurex_dax (Eurex-API), ice_ftse (ICE-ESX-PDF, seit 2026-10-30)
+Test:         synthetic (zum Testen der ganzen Pipeline ohne Datenkauf)
 Spaeter:      paid_us (ThetaData/ORATS/Polygon)  -> dropt als EIN Modul ein
 """
 from dataclasses import dataclass
@@ -17,6 +17,7 @@ class Chain:
     spot: float
     label: str
     currency: str = "EUR"
+    asof: str = ""        # data date of the source (set by ice_ftse: ICE report date)
 
 
 # ---------- TEST-PROVIDER (deterministisch, DAX-/FTSE-aehnlich) ----------
@@ -325,16 +326,181 @@ def _eurex_dax_file(path, spot=None, mult=5.0, currency="EUR",
     return Chain(df=df, spot=float(spot), label="DAX(ODAX)", currency=currency)
 
 
-# ---------- FTSE (ICE) — GRATIS, selbst rechnen ----------
-def ice_ftse(date=None):
+# ---------- FTSE 100 (ICE ESX) — free, from the ICE daily report PDF ----------
+# Source (confirmed 2026-10-30): ICE Report Center, ICE Futures Europe > Options,
+# product ESX (not FLX), PDF only. Download needs disclaimer + captcha, so it stays
+# a manual step - never automate it. Per-strike OI is only in the version loaded on
+# the NEXT business day; the ~22:00 evening version has OI 0. ICE terms forbid
+# redistribution: FTSE levels are for private use only.
+ICE_REPORT_URL = "https://www.ice.com/report/166"
+_HERE = _Path(__file__).resolve().parent
+_WORKSPACE = _HERE.parent
+ICE_DOWNLOADS = _Path.home() / "Downloads"
+ICE_ARCHIVE = _HERE / "data" / "ice"
+ICE_SEARCH = [ICE_DOWNLOADS, _WORKSPACE / "Claude to-do", ICE_ARCHIVE]
+_ICE_PARSER = _WORKSPACE / "pine-scripts" / "ice_esx" / "ice_esx_to_tv.py"
+_ice_mod = None
+
+
+def _ice_parser():
+    """The checked parser from pine-scripts/ice_esx (parse() is reused, not copied)."""
+    global _ice_mod
+    if _ice_mod is None:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("ice_esx_to_tv", _ICE_PARSER)
+        _ice_mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(_ice_mod)
+    return _ice_mod
+
+
+def ice_esx_check(pdf):
+    """Check one ESX PDF -> (report_date, ok, reason, (rows, totals) or None).
+    ok = OI present AND the per-strike OI adds up to the report's own totals
+    (same anchor as ice_esx_to_tv.main)."""
+    try:
+        rdate, rows, totals = _ice_parser().parse(str(pdf))
+    except Exception as e:
+        return None, False, f"unreadable ({type(e).__name__}: {e})", None
+    if not rows:
+        return rdate, False, "no ESX rows (wrong product?)", None
+    if totals.get("C", 0) + totals.get("P", 0) <= 0:
+        return rdate, False, "OI totals 0 = evening version, OI comes one business day later", None
+    for side in ("C", "P"):
+        got = sum(r[side] for r in rows.values())
+        if got != totals.get(side):
+            return rdate, False, (f"anchor failed: {side} OI sum {got:,.0f} != "
+                                  f"report total {totals.get(side, 0):,.0f}"), None
+    return rdate, True, f"OI calls {totals['C']:,.0f} / puts {totals['P']:,.0f}", (rows, totals)
+
+
+def _ice_index():
+    import json
+    f = ICE_ARCHIVE / "index.json"
+    try:
+        return json.loads(f.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def ice_esx_scan(extra=()):
+    """All ESX*.pdf in ICE_SEARCH (+ extra paths), newest report first, as dicts
+    {path, rdate, ok, reason}. Parse results are cached in data/ice/index.json
+    (key = path|size|mtime): one PDF takes up to ~7 s to parse."""
+    import json
+    from datetime import date as _date
+    ICE_ARCHIVE.mkdir(parents=True, exist_ok=True)
+    idx, dirty, out, seen = _ice_index(), False, [], set()
+    files = [p for d in ICE_SEARCH if d.exists() for p in d.glob("ESX*.pdf")] + list(extra)
+    for p in files:
+        p = _Path(p).resolve()
+        if p in seen or not p.exists():
+            continue
+        seen.add(p)
+        st = p.stat()
+        key = f"{p}|{st.st_size}|{st.st_mtime_ns}"
+        hit = idx.get(key)
+        if hit is None:
+            rdate, ok, reason, _ = ice_esx_check(p)
+            hit = {"rdate": rdate.isoformat() if rdate else None, "ok": ok, "reason": reason}
+            idx[key], dirty = hit, True
+        rd = _date.fromisoformat(hit["rdate"]) if hit["rdate"] else None
+        out.append({"path": p, "rdate": rd, "ok": hit["ok"], "reason": hit["reason"],
+                    "mtime": st.st_mtime})
+    if dirty:
+        (ICE_ARCHIVE / "index.json").write_text(json.dumps(idx, indent=1), encoding="utf-8")
+    out.sort(key=lambda c: (c["rdate"] or _date.min, c["ok"], c["mtime"]), reverse=True)
+    return out
+
+
+def ice_esx_best(extra=()):
+    """Newest usable ESX report, copied into data/ice/ESX_<report date>.pdf.
+    Returns {path (archived copy), rdate, reason} or None."""
+    import shutil
+    for c in ice_esx_scan(extra):
+        if not c["ok"]:
+            continue
+        dst = ICE_ARCHIVE / f"ESX_{c['rdate']:%Y_%m_%d}.pdf"
+        if c["path"] != dst.resolve() and not dst.exists():
+            shutil.copy2(c["path"], dst)
+        return {"path": dst, "rdate": c["rdate"], "reason": c["reason"], "source": c["path"]}
+    return None
+
+
+def ice_ftse(path=None, mult=10.0, currency="GBP", max_days=45, min_days=0):
     """
-    PLAN: ICE Futures Europe publiziert OI/Settlement fuer FTSE-100-Optionen (Produkt 'Z').
-      Quelle: ice.com -> Report Center / 'Open Interest' & 'Settlement Prices' Tagesfiles.
-      Rest identisch zu eurex_dax. mult=10, currency='GBP'.
+    FTSE 100 options (ICE ESX, GBP 10 per index point, European, cash-settled) from
+    the ICE daily report PDF. Same return format as eurex_dax.
+    - path=None: newest usable report from ~/Downloads, 'Claude to-do' and data/ice
+      (evening versions without OI are skipped, the OI sum anchor must hold).
+    - Expiry = 3rd Friday (ESX monthlies), as in the parser.
+    - Forward per expiry from put-call parity at the strike where both settles are
+      closest (same rule as ice_esx_to_tv.main); spot = forward of the nearest
+      live expiry (no network, consistent with the IV inversion; carry to the
+      November expiry is a few index points).
+    - IV per strike from the OTM leg's settle (put below F, call above; deep ITM
+      settles carry no time value), inverted with gex.implied_vol on the forward
+      (r=0 = Black-76), T_inv from the report date. Settles below 1 point -> IV
+      interpolated from neighbouring strikes of the same expiry.
+    - T for the gamma maths from TODAY (busdays/252), like eurex_dax.
     """
-    raise NotImplementedError(
-        "ice_ftse: ICE-FTSE-Optionen OI/Settlement einlesen -> Chain(mult=10, currency='GBP')."
-    )
+    import gex
+    from datetime import datetime, timezone
+    if path is None:
+        best = ice_esx_best()
+        if best is None:
+            raise RuntimeError("ice_ftse: no usable ESX*.pdf in Downloads / 'Claude to-do' / "
+                               f"data/ice (download the next-day report from {ICE_REPORT_URL})")
+        path = best["path"]
+    rdate, ok, reason, parsed = ice_esx_check(path)
+    if not ok:
+        raise RuntimeError(f"ice_ftse: {_Path(path).name}: {reason}")
+    rows, totals = parsed
+    today = datetime.now(timezone.utc).date()
+
+    fwd = {}
+    for exp in sorted({e for e, _ in rows}):
+        pairs = [(abs(r["sC"] - r["sP"]), k + r["sC"] - r["sP"])
+                 for (e, k), r in rows.items()
+                 if e == exp and r["sC"] is not None and r["sP"] is not None]
+        if pairs:
+            fwd[exp] = min(pairs)[1]
+    live = [e for e in fwd if e >= today] or [e for e in fwd if e > rdate]
+    if not live:
+        raise RuntimeError(f"ice_ftse: {_Path(path).name}: no live expiry with a forward")
+    spot = fwd[min(live)]
+
+    out = []
+    for (exp, k), r in rows.items():
+        if exp not in fwd or r["C"] + r["P"] <= 0:
+            continue
+        dte = (exp - today).days
+        if dte < min_days or dte > max_days:
+            continue
+        F = fwd[exp]
+        T_gamma = max(np.busday_count(today, exp), 0.5) / 252.0
+        T_inv = max(np.busday_count(rdate, exp), 0.5) / 252.0
+        otm = "C" if k >= F else "P"
+        px = r["s" + otm]
+        iv = gex.implied_vol(px, F, k, T_inv, otm) if px is not None and px >= 1.0 else None
+        for typ in ("C", "P"):
+            if r[typ] > 0:
+                out.append((k, typ, r[typ], iv, T_gamma, mult, dte, 0.0, exp))
+    if not out:
+        raise RuntimeError(f"ice_ftse: {_Path(path).name}: no series within {min_days}-{max_days} days")
+    df = pd.DataFrame(out, columns=["strike", "type", "oi", "iv", "T", "mult", "dte", "vol", "exp"])
+    df["iv"] = df["iv"].astype(float)
+    df = df.sort_values(["exp", "strike", "type"]).reset_index(drop=True)
+    n_fill = int(df["iv"].isna().sum())
+    df["iv"] = df.groupby("exp")["iv"].transform(lambda s: s.interpolate(limit_direction="both"))
+    near = df.loc[(df["strike"] - spot).abs().sort_values().index[:12], "iv"].dropna()
+    atm_iv = float(near.median()) if len(near) else 0.15
+    df["iv"] = df["iv"].fillna(atm_iv)
+    df = df.drop(columns=["exp"])
+    print(f"[ice] ESX {_Path(path).name}: {len(df)} rows, {df['dte'].nunique()} expiries <= {max_days}d, "
+          f"spot(F) {spot:.1f}, ATM IV {atm_iv:.3f}, {n_fill} IVs interpolated "
+          f"(report {rdate}, OI C/P {totals['C']:,.0f}/{totals['P']:,.0f})")
+    return Chain(df=df, spot=float(spot), label="FTSE(ESX)", currency=currency,
+                 asof=rdate.isoformat())
 
 
 # ---------- US (bezahlte Quelle) — SPAETER, ein Modul ----------

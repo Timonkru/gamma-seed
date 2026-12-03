@@ -1,11 +1,12 @@
 @echo off
 rem ============================================================
 rem  GAMMA MORGENLAUF EU  --  ~08:30 Berlin, VOR DAX-Open 09:00
-rem  Holt NUR DAX frisch (Eurex-EOD von gestern). US = Vortag.
+rem  Holt DAX (Eurex-EOD von gestern) + FTSE (ICE-ESX-PDF) frisch. US = Vortag.
+rem  Fehlt das ESX-PDF: ICE-Seite oeffnet sich, bis 10 min Warten auf den Download.
 rem  Danach liegt der Pine-Code in der ZWISCHENABLAGE.
 rem ============================================================
 cd /d "%~dp0"
-echo === Gamma EU-Morgenlauf (DAX frisch, US=Vortag) ===
+echo === Gamma EU-Morgenlauf (DAX + FTSE frisch, US=Vortag) ===
 echo.
 python build_seed.py --eu
 if errorlevel 1 (

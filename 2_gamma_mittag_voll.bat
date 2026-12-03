@@ -1,8 +1,8 @@
 @echo off
 rem ============================================================
 rem  GAMMA VOLLER LAUF  --  ~14:00 Berlin (nach US-OI-Update
-rem  ~12:30, VOR US-Open 15:30). Rechnet ALLES neu:
-rem  NQ / DOW / GOLD (yfinance) + DAX (Eurex-API).
+rem  ~12:30, VOR US-Open 15:30). Rechnet die US-Maerkte neu:
+rem  NQ / DOW / GOLD / SPX (yfinance). DAX + FTSE bleiben vom Morgenlauf (seit 30.10.2026).
 rem  Danach liegt der Pine-Code in der ZWISCHENABLAGE.
 rem
 rem  MONTAGS + NACH US-FEIERTAGEN: erst ab ~15:45 laufen lassen!
@@ -11,7 +11,7 @@ rem  das Sanity-Gate skippt die US-Maerkte dann mit [DEGENERIERT]
 rem  und behaelt die alten Level (Vorfall + Fix: 2026-07-13).
 rem ============================================================
 cd /d "%~dp0"
-echo === Gamma voller Lauf (US frisch + DAX) ===
+echo === Gamma US-Lauf (US frisch, DAX + FTSE vom Morgen) ===
 echo.
 python build_seed.py
 if errorlevel 1 (
